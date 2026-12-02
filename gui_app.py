@@ -409,8 +409,9 @@ def validate_pcd_directory(directory: str) -> tuple[Path, list[Path]]:
 
 
 def infer_collection_time(files: list[Path]) -> str:
-    latest = max(files, key=lambda item: item.stat().st_mtime)
-    return datetime.fromtimestamp(latest.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+    from backend_core import infer_collection_time as _infer_collection_time
+
+    return _infer_collection_time(files)
 
 
 def make_record_id(ship_id: str, stage: str) -> str:
@@ -1403,14 +1404,17 @@ class GeoScanAutoApp:
         self.ship_list.set_items(records, selected=matched, reveal_selected=matched is not None)
 
         has_ship = bool(ship)
-        self.btn_enter_before.configure(state="normal" if has_ship else "disabled")
+        self.btn_enter_before.configure(
+            state="normal" if has_ship else "disabled",
+            text="重新采集空舱配准" if matched is not None else "进入空舱配准（采集空舱）",
+        )
         self.btn_enter_after.configure(state="normal" if matched is not None else "disabled")
 
         if not has_ship:
             self.ship_hint_var.set("点击数字键输入船号，或直接点选右侧已有空舱记录")
         elif matched is not None:
             ts = str(matched.get("collection_time") or matched.get("completed_at") or "")
-            self.ship_hint_var.set(f"已自动预选船号 {ship} 的空舱记录（{ts}），可直接点【装砂后配准】")
+            self.ship_hint_var.set(f"已自动预选船号 {ship} 的空舱记录（{ts}），可直接点【装砂后配准】或【重新采集空舱配准】")
         else:
             self.ship_hint_var.set(f"船号 {ship} 尚未建立空舱记录，请点击右下角【进入空舱配准】")
 
@@ -1700,13 +1704,24 @@ class GeoScanAutoApp:
         if self._hud is not None:
             self._hud.update_state(f"第 {self.cap_active_index} 站正在保存点云，请稍候…", False)
         self.cap_state_var.set(f"第 {self.cap_active_index} 站：正在保存点云，请稍候…")
-        dest_pcd = self.cap_raw_dir / f"station_{self.cap_active_index:02d}.pcd"
+        from backend_core import make_station_pcd_filename, parse_pcd_filename_time
+
+        dest_pcd = self.cap_raw_dir / make_station_pcd_filename(
+            self.cap_active_index, when=datetime.now().replace(microsecond=0)
+        )
         proj_path = self.cap_active_project
         self.report.action(f"结束第 {self.cap_active_index} 站 -> {dest_pcd}")
 
         def worker() -> None:
             try:
                 saved = self.bridge.end_station(dest_pcd, project_path=proj_path)
+                parsed_dt = parse_pcd_filename_time(saved)
+                if parsed_dt is not None:
+                    ts = parsed_dt.timestamp()
+                    try:
+                        os.utime(str(saved), (ts, ts))
+                    except OSError:
+                        pass
                 self._post("station_saved", pcd_path=saved, error="")
             except Exception as exc:
                 self.report.exception("end_station 异常", exc)

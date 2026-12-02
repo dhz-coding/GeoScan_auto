@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import threading
 from contextlib import redirect_stderr, redirect_stdout
@@ -173,9 +175,57 @@ def validate_pcd_directory(directory: str) -> tuple[Path, list[Path]]:
     return path, files
 
 
+_PCD_FILENAME_TIME_RE = re.compile(
+    r"(?<!\d)(\d{4}-\d{2}-\d{2})[_T](\d{2}-\d{2}-\d{2})(?!\d)"
+)
+
+
+def parse_pcd_filename_time(path: Path) -> datetime | None:
+    """从点云文件名（如 2026-12-02_19-30-15_PointCloud_s01.pcd）解析采集时间。"""
+    match = _PCD_FILENAME_TIME_RE.search(path.stem)
+    if match is None:
+        return None
+    try:
+        return datetime.strptime(f"{match.group(1)} {match.group(2)}", "%Y-%m-%d %H-%M-%S")
+    except ValueError:
+        return None
+
+
+def make_station_pcd_filename(
+    station_index: int | None = None,
+    when: datetime | None = None,
+) -> str:
+    """生成兼容 GeoScan 原生导出与 v4/v4.2 的点云文件名：YYYY-MM-DD_HH-MM-SS_PointCloud[_sXX].pcd。"""
+    dt = (when or datetime.now()).replace(microsecond=0)
+    stamp = dt.strftime("%Y-%m-%d_%H-%M-%S")
+    if station_index is not None:
+        return f"{stamp}_PointCloud_s{station_index:02d}.pcd"
+    return f"{stamp}_PointCloud.pcd"
+
+
 def infer_collection_time(files: list[Path]) -> str:
+    """优先从文件名 YYYY-MM-DD_HH-MM-SS 提取最新采集时间；若无则回退至文件最后修改时间 st_mtime（与 v4.2 一致）。"""
+    parsed_times = []
+    for item in files:
+        dt = parse_pcd_filename_time(item)
+        if dt is not None:
+            parsed_times.append((dt, item.name.lower()))
+    if parsed_times:
+        latest_dt, _ = max(parsed_times, key=lambda entry: (entry[0], entry[1]))
+        return latest_dt.strftime("%Y-%m-%d %H:%M:%S")
     latest = max(files, key=lambda item: item.stat().st_mtime)
     return datetime.fromtimestamp(latest.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _normalized_stage_pcd_entry(src: Path, index_1based: int) -> tuple[str, float]:
+    """为归档到 before/after 目录的 PCD 生成标准时间戳文件名与对齐的 mtime 秒级时间戳。"""
+    parsed_dt = parse_pcd_filename_time(src)
+    if parsed_dt is not None:
+        return src.name, parsed_dt.timestamp()
+    mtime = src.stat().st_mtime
+    dt = datetime.fromtimestamp(mtime).replace(microsecond=0)
+    name = make_station_pcd_filename(station_index=index_1based, when=dt)
+    return name, dt.timestamp()
 
 
 def sync_stage_pcd_dir(
@@ -186,7 +236,8 @@ def sync_stage_pcd_dir(
 ) -> Path | None:
     """在船号目录 records/tasks/<ship_id>/<stage>/ 下仅保存当前阶段（before/after）所有原始 PCD。
 
-    无论后续配准或体积计算成功还是失败，该目录始终保留纯净的单站/输入点云，便于外部程序直接读取测试。
+    文件名统一规范为 YYYY-MM-DD_HH-MM-SS_PointCloud_sXX.pcd（若原文件已含 YYYY-MM-DD_HH-MM-SS 则保留原名），
+    并同步文件的最后修改时间 st_mtime，确保 lidar_v-measure_v4.2（读取 st_mtime + 按文件名排序）与 v4（解析文件名时间）二次计算完全一致。
     """
     if stage not in {"before", "after"}:
         raise ValueError(f"不支持的阶段目录：{stage}")
@@ -207,7 +258,13 @@ def sync_stage_pcd_dir(
         return stage_dir if stage_dir.is_dir() else None
 
     stage_dir.mkdir(parents=True, exist_ok=True)
-    desired = {src.name: src for src in sources}
+    desired: dict[str, tuple[Path, float]] = {}
+    for idx, src in enumerate(sources, start=1):
+        target_name, target_ts = _normalized_stage_pcd_entry(src, idx)
+        if target_name in desired and desired[target_name][0] != src:
+            stem = Path(target_name).stem
+            target_name = f"{stem}_{idx:02d}.pcd"
+        desired[target_name] = (src, target_ts)
 
     for item in list(stage_dir.iterdir()):
         if item.is_dir() and not item.is_symlink():
@@ -215,20 +272,29 @@ def sync_stage_pcd_dir(
         elif item.name not in desired:
             item.unlink(missing_ok=True)
 
-    for name, src in desired.items():
+    for name, (src, target_ts) in desired.items():
         dst = stage_dir / name
         if dst.is_file():
             if dst.resolve() == src:
+                try:
+                    if abs(dst.stat().st_mtime - target_ts) >= 1.0:
+                        os.utime(str(dst), (target_ts, target_ts))
+                except OSError:
+                    pass
                 continue
             try:
                 src_stat = src.stat()
                 dst_stat = dst.stat()
-                if dst_stat.st_size == src_stat.st_size and abs(dst_stat.st_mtime - src_stat.st_mtime) < 1e-3:
+                if dst_stat.st_size == src_stat.st_size and abs(dst_stat.st_mtime - target_ts) < 1.0:
                     continue
             except OSError:
                 pass
         tmp = stage_dir / f".{name}.sync_tmp"
         shutil.copy2(str(src), str(tmp))
+        try:
+            os.utime(str(tmp), (target_ts, target_ts))
+        except OSError:
+            pass
         tmp.replace(dst)
 
     return stage_dir

@@ -38,6 +38,8 @@ from backend_core import (
     TASKS_ROOT,
     RecordStore,
     make_record_id,
+    make_station_pcd_filename,
+    parse_pcd_filename_time,
     read_geoscan_section,
     safe_name,
     sync_stage_pcd_dir,
@@ -930,6 +932,9 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.btn_go_before.setEnabled(bool(self.ship_value))
         self.btn_go_after.setEnabled(matched is not None)
+        self.btn_go_before.setText(
+            "重新采集空舱配准" if matched is not None else "进入空舱配准（采集空舱）"
+        )
 
         if not self.ship_value:
             self.lbl_ship_hint.setText("点击数字输入船号，或直接点选右侧已配准记录")
@@ -938,14 +943,16 @@ class MainWindow(QtWidgets.QMainWindow):
             merged, total, _, is_partial = summarize_merge_status(matched)
             if total > 0 and is_partial:
                 self.lbl_ship_hint.setText(
-                    f"已预选船号 {self.ship_value} 空舱记录（注意：仅合并 {merged}/{total} 站，若缺角建议重采空舱）"
+                    f"已预选船号 {self.ship_value} 空舱记录（注意：仅合并 {merged}/{total} 站，若缺角建议点【重新采集空舱配准】）"
                 )
             elif total > 0:
                 self.lbl_ship_hint.setText(
-                    f"已自动预选船号 {self.ship_value} 空舱记录（已合并 {merged}/{total} 站，{ts}），可直接点【装砂后配准】"
+                    f"已自动预选船号 {self.ship_value} 空舱记录（已合并 {merged}/{total} 站，{ts}），可直接点【装砂后配准】或【重新采集空舱配准】"
                 )
             else:
-                self.lbl_ship_hint.setText(f"已自动预选船号 {self.ship_value} 空舱记录（{ts}），可直接点【装砂后配准】")
+                self.lbl_ship_hint.setText(
+                    f"已自动预选船号 {self.ship_value} 空舱记录（{ts}），可直接点【装砂后配准】或【重新采集空舱配准】"
+                )
         else:
             self.lbl_ship_hint.setText(f"船号 {self.ship_value} 尚未配准空舱，请点击右下角【进入空舱配准】")
 
@@ -1115,13 +1122,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cap_busy = True
         self.btn_end_station.setEnabled(False)
         self.lbl_cap_state.setText(f"第 {self.cap_active_index} 站：正在保存点云…")
-        dest_pcd = self.cap_raw_dir / f"station_{self.cap_active_index:02d}.pcd"
+        end_dt = datetime.now().replace(microsecond=0)
+        dest_pcd = self.cap_raw_dir / make_station_pcd_filename(self.cap_active_index, when=end_dt)
         proj_path = self.cap_active_project
         self.report.action(f"结束第 {self.cap_active_index} 站 -> {dest_pcd}")
 
         def worker() -> None:
             try:
                 saved = self.bridge.end_station(dest_pcd, project_path=proj_path)
+                parsed_dt = parse_pcd_filename_time(saved)
+                if parsed_dt is not None:
+                    ts = parsed_dt.timestamp()
+                    try:
+                        os.utime(str(saved), (ts, ts))
+                    except OSError:
+                        pass
                 self.signals.station_saved.emit(str(saved), "")
             except Exception as exc:
                 self.report.exception("end_station 异常", exc)
