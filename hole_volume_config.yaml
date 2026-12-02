@@ -1,0 +1,111 @@
+# 隔板空洞体积计算项目配置
+# 相对路径以本 YAML 所在目录为基准，输入点云路径可直接写绝对路径。
+
+paths:
+  input_pcd: "data/input.pcd"
+  output_dir: "records/hole_volume"
+
+coordinate:
+  # 仅保留竖直方向的配置。隔板法向由平面配对自动得到。
+  vertical_axis: z
+  target_normal_axis: free_normal
+
+io:
+  # 大点云按块读取，避免把二进制 PCD 再复制一份到内存。
+  chunk_points: 1000000
+
+review_crop:
+  # 输出选中隔板附近的原始点云，便于在 CloudCompare 中检查选面是否正确。
+  horizontal_margin: 0.25
+  vertical_margin: 0.25
+  normal_margin: 0.30
+
+plane_detection:
+  # RANSAC 在全方向搜索主要平面，不再按全局 x/y 轴预筛选。
+  sample_max_points: 400000
+  use_input_normals: false
+  normal_angle_deg: 180.0
+  min_candidate_points: 2000
+  ransac_distance_threshold: 0.012
+  ransac_n: 3
+  num_iterations: 3000
+  max_planes: 28
+  min_plane_points: 500
+  max_face_points: 30000
+  seed: 7
+  plane_refine_band: 0.08
+  plane_refine_max_points: 250000
+
+grouping:
+  # 同一物理平面的碎片合并距离。隔板前后两个面必须大于这个距离。
+  face_merge_distance: 0.04
+  min_face_bbox_overlap: 0.00
+  # auto 在有至少三个平面组时去掉位置最外侧的一个组。
+  # 这个“组”可能包含端墙的正反两个面，不能按原始平面数量删除。
+  end_group_mode: auto
+  remove_end_groups: null
+  # 当前目标是厚隔板，前后面间距小于 1 m 的结构不参与本次配对。
+  pair_min_separation: 1.0
+  # 当前船的隔板可能超过 1 m，不能用薄钢板默认值过滤第二个面。
+  pair_max_separation: 6.0
+  pair_min_overlap: 0.35
+  # 配对平面法向夹角阈值，单位为度。
+  pair_normal_angle_deg: 12.0
+  # 同一物理平面碎片的法向合并阈值，单位为度。
+  normal_merge_angle_deg: 8.0
+  max_partitions: 8
+
+selection:
+  # auto 会先评估若干候选的空白连通域，再优先选择有孔洞证据的候选。
+  mode: auto_hole_evidence
+  evaluate_max_candidates: 12
+  preferred_axis: auto
+  # 不使用依赖全局坐标的平面位置先验。
+  position_hint: null
+  position_hint_scale: 2.0
+  position_hint_bonus: 500.0
+  require_paired_faces: true
+  paired_face_bonus: 100.0
+  hole_area_weight: 1000.0
+  hole_count_weight: 25.0
+
+hole:
+  # 隔板面点带，用于扫描全量点云的二维占据栅格。
+  face_band: 0.06
+  grid_size: 0.04
+  boundary_margin: 0.12
+  occupied_min_points: 1
+  closing_radius_cells: 1
+  min_hole_cells: 100
+  max_hole_cells: 200000
+  min_boundary_support_ratio: 0.15
+  min_boundary_support_cells: 8
+  # 洞口形状约束。指标均由二维栅格连通域计算，不依赖绝对尺寸。
+  min_rectangularity: 0.60
+  min_solidity: 0.60
+  max_aspect_ratio: 8.0
+  # 采砂船隔板下缘的开口可能与外轮廓相接。此时允许边界连通域参与候选，
+  # 仍要求它有足够实体边界支持。
+  # 只计算闭合洞口。与隔板外轮廓相连的大空区不作为洞。
+  reject_touching_outer_boundary: true
+
+  # 外轮廓默认使用 alpha shape。参数单位与点云相同，当前点云单位为米。
+  alpha_max_circumradius: 0.80
+  alpha_max_edge_length: 1.00
+  alpha_max_input_points: 8000
+  min_alpha_to_hull_ratio: 0.95
+  outer_mode: structural_intersection
+
+  # 成对平面可直接得到厚度。单面候选才会使用下面这个配置值。
+  single_face_default_thickness: 0.08
+  volume_voxel_size: 0.04
+  # 洞口截面积单位为 m²，默认排除面积小于等于 1 m² 的洞。
+  exclude_area_m2: 1.0
+  exclude_area_rule: less_equal
+  volume_method: cuboid_bbox
+
+debug:
+  print_components: false
+  write_grid_png: true
+
+

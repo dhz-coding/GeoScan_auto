@@ -1,0 +1,188 @@
+# GUI/CLI 共用配置 (GeoScan_auto + v4.2 合并版)。相对路径以本文件目录为基准。
+# 配准采用 v4 配置；泥砂后处理采用 v4.2 船底局部平面补洞 + 船底投影 TIN 算法。
+# GUI任务记录在本版本 records/；命令行输出在 output/。
+geoscan:
+  host: "127.0.0.1"
+  port: 9017
+  api_prefix: "/api"
+  slam_mode: "quick"               # 单站手持摆动用轻量 Fast_LIO2 去畸变与重力对齐
+  slam_scene: "outdoor"
+  use_loop: false
+  record_data: false
+  open_rviz: false                 # PyQt5 前端已直接内嵌 3D RViz 画布，无需再弹外部 RViz 窗口
+  open_video_stream_server: false
+  min_scan_seconds: 8              # 对应 GeoScan live_save_min_runtime_sec=8
+  heartbeat_timeout_sec: 3.0
+  start_timeout_sec: 120.0
+  end_timeout_sec: 150.0
+  cleanup_temp_project: true       # 复制到本机 records/ 后自动清理 GeoScan 临时单站工程
+  user_data_root: "/home/handsfree/GeoScan_Data/user_data"
+before_hole_volume:
+  enabled: true
+  config_path: hole_volume_config.yaml
+multi_view_registration:
+  merge_voxel_size: 0.0
+  max_pair_attempts: 4
+  retry_voxel_multipliers:
+  - 1.0
+  - 0.75
+  - 1.5
+  - 0.5
+  retry_icp_threshold_multipliers:
+  - 1.0
+  - 1.5
+  - 2.0
+  - 2.5
+  validation:
+    voxel_size: 0.1
+    distance_threshold: 0.2
+    min_fitness: 0.5
+    max_rmse: 0.12
+    review_min_fitness: 0.42
+    review_max_rmse: 0.15
+    min_correspondences: 100
+    max_translation_scene_ratio: 2.0
+  curvature_roi:
+    voxel_size: 0.1
+    normal_radius_ratio: 3.0
+    feature_radius_ratio: 5.0
+    curvature_radius_ratio: 4.0
+    source_curvature_percentile: 70.0
+    target_curvature_percentile: 70.0
+    min_roi_points: 100
+    disable_cluster_filter: false
+    cluster_eps_ratio: 4.0
+    min_cluster_points: 8
+    max_clusters: 5
+    enable_normal_axis_filter: false
+    normal_axis:
+    - 0.0
+    - 0.0
+    - 1.0
+    normal_axis_angle: 35.0
+    enable_post_normal_filter: false
+    post_normal_angle: 35.0
+    ransac_distance_ratio: 2.0
+    ransac_n: 3
+    ransac_max_iteration: 4000000
+    edge_length_threshold: 0.9
+    ransac_confidence: 0.99
+    icp_distance_ratio: 2.0
+    icp_max_iteration: 500
+  loop_closure:
+    enabled: false
+    max_pipeline_attempts: 3
+    translation_threshold: 0.5
+    rotation_threshold_deg: 5.0
+  candidate_review:
+    max_candidates: 4
+    deduplicate_translation: 0.01
+    deduplicate_rotation_deg: 0.1
+    max_reference_scans: 2
+    max_pair_attempts: 2
+    translation_threshold: 0.2
+    rotation_threshold_deg: 2.0
+before_after_registration:
+  voxel_size: 0.3
+  source_normal_radius_ratio: 3.0
+  target_normal_radius_ratio: 3.0
+  feature_radius_ratio: 8.0
+  curvature_radius_ratio: 4.0
+  source_curvature_percentile: 75.0
+  target_curvature_percentile: 90.0
+  min_feature_points: 500
+  source_height_min: null
+  source_height_max: null
+  target_height_min: null
+  target_height_max: null
+  height_axis: z
+  normal_axis: null
+  normal_axis_angle: 35.0
+  source_roi: null
+  target_roi: null
+  cluster_eps_ratio: 4.0
+  source_min_cluster_points: 15
+  target_min_cluster_points: 15
+  max_clusters: 10
+  ransac_distance_ratio: 4.0
+  ransac_n: 4
+  ransac_max_iteration: 50000
+  ransac_confidence: 0.999
+  post_normal_angle: 35.0
+  disable_post_normal_filter: true
+  icp_distance_ratio: 2.0
+  icp_max_iteration: 50
+  min_final_fitness: 0.6
+  max_final_inlier_rmse: 0.6
+  max_rotation_degrees: 45.0
+auto_cut:
+  voxel_size: 0.04
+  distance_threshold: 0.08
+  ransac_n: 3
+  num_iterations: 10000
+  max_planes: 16
+  min_plane_points: 500
+  vertical_normal_z_threshold: 0.2
+  parallel_angle_threshold: 12.0
+  min_group_angle: 45.0
+  min_plane_separation: 0.3
+  line_search_radius: 0.1
+  line_search_expand: 4
+  crop_margin_x: -0.2
+  crop_margin_y: -0.15
+  z_min: null
+  z_max: null
+  z_margin: 0.2
+bottom_plane:
+  ransac_dist: 0.02
+  grid_res: 0.02
+  bottom_ratio: 0.08
+sand_processing:
+  denoise:
+    enabled: true
+    nb_neighbors: 60
+    std_ratio: 3.5
+  voxel:
+    enabled: true
+    voxel_size: 0.02
+  fill_holes:
+    enabled: true
+    grid_size: 0.05
+    fill_spacing: 0.05
+    n_min: 1
+    small_hole_max_area: 0.2
+    medium_hole_max_area: 0.5
+    weight_power_small: 2.0
+    neighbor_radius_small: 0.3
+    weight_power_medium: 2.0
+    neighbor_radius_medium: 0.5
+    weight_power_large: 2.0
+    neighbor_radius_large: 0.9
+    min_component_area: 0.01
+    max_component_area: 3.0
+    min_boundary_support_ratio: 0.2
+    min_boundary_support_cells: 5
+    reject_touching_grid_edge: false
+    min_neighbors: 3
+    max_condition_number: 100000.0
+    clip_to_neighbor_height_range: true
+volume:
+  max_edge: 0.1
+visualization:
+  enabled: false
+  show_multiview_pair: true
+  show_multiview_final: true
+  width: 960
+  height: 720
+  left: 100
+  top: 100
+  clear_colors: false
+  show_normals: false
+  print_info: true
+logging:
+  console_level: detailed
+  file_name: v_measure_full.txt
+before_dir: D:/LiDAR/data/1109/before
+after_dir: D:/LiDAR/data/1109/after
+sand_surface_input: ''
+output_dir: output
