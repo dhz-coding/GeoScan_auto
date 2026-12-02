@@ -508,6 +508,7 @@ def run_registration(
     collection_time: str,
     log: Callable[[str], None] | None = None,
     existing_task_dir: Path | None = None,
+    hole_scan_enabled: bool | None = None,
 ) -> dict[str, Any]:
     """执行 v4.2 多视点配准与空舱隔板洞口识别，并登记结果。"""
     if stage not in {"before", "after"}:
@@ -576,9 +577,17 @@ def run_registration(
                 del merged
                 write_json(task_dir / "registration_report.json", report)
                 if stage == "before":
-                    record["hole_volume"] = run_before_hole_volume(
-                        output_path, task_dir, config, log=log
-                    )
+                    if hole_scan_enabled is False:
+                        record["hole_volume"] = {
+                            "enabled": False, "status": "skipped_by_user",
+                            "hole_count": 0, "kept_hole_count": 0, "total_volume_m3": 0.0,
+                        }
+                        if log:
+                            log("\n=== 装砂前跳过隔板洞口扫描（按用户选择，洞口体积为 0）===\n")
+                    else:
+                        record["hole_volume"] = run_before_hole_volume(
+                            output_path, task_dir, config, log=log
+                        )
         if not output_path.exists():
             raise RuntimeError("配准结束，但没有生成合并点云")
         record.update(
@@ -623,6 +632,8 @@ def run_volume_calculation(
     output_dir = TASKS_ROOT / safe_name(ship_id) / "running" / run_id
     output_dir.mkdir(parents=True, exist_ok=True)
     log_path = output_dir / "volume.log"
+    before_hole = before_record.get("hole_volume") or {}
+    hole_volume_m3 = float(before_hole.get("total_volume_m3", 0.0) or 0.0)
     report: dict[str, Any] = {
         "run_id": run_id,
         "ship_id": ship_id,
@@ -702,7 +713,11 @@ def run_volume_calculation(
         report.update(
             status="success",
             completed_at=now_text(),
-            volume_m3=float(volume),
+            tin_volume_m3=float(volume),
+            hole_volume_m3=hole_volume_m3,
+            volume_m3=float(volume) + hole_volume_m3,
+            volume_total_m3=float(volume) + hole_volume_m3,
+            hole_volume=before_hole,
             bottom_plane=bottom_report,
             volume=volume_report,
             outputs={
@@ -1798,9 +1813,78 @@ class GeoScanAutoApp:
         self.cap_state_var.set(f"已删除第 {removed['index']} 站")
         self._refresh_capture_ui()
 
+    def _ask_hole_scan(self) -> bool | None:
+        """大字号触屏询问弹窗：空舱配准完成后是否执行洞口扫描。"""
+        choice: list[bool | None] = [None]
+        dlg = tk.Toplevel(self.root)
+        dlg.title("是否进行洞口扫描")
+        dlg.configure(background="#f1f5f8")
+        dlg.transient(self.root)
+        try:
+            dlg.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        w = max(560, int(self.root.winfo_width() * 0.72))
+        h = max(300, int(self.root.winfo_height() * 0.48))
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - h) // 2)
+        dlg.geometry(f"{w}x{h}+{x}+{y}")
+        dlg.columnconfigure(0, weight=1)
+        dlg.rowconfigure(1, weight=1)
+
+        ttk.Label(dlg, text="是否进行洞口扫描", style="Title.TLabel", padding=(20, 16)).grid(
+            row=0, column=0, sticky="ew"
+        )
+        tk.Label(
+            dlg,
+            text="空舱配准完成后，是否识别隔板洞口并计算洞口体积？\n选择【跳过扫描】将按 0 个洞口（洞口体积 0 m³）继续。",
+            bg="#ffffff",
+            fg="#183042",
+            font=self.fonts["small"],
+            justify="left",
+            anchor="w",
+            padx=18,
+            pady=16,
+            wraplength=max(360, w - 72),
+        ).grid(row=1, column=0, sticky="nsew", padx=20)
+
+        btn_row = ttk.Frame(dlg, padding=(20, 16))
+        btn_row.grid(row=2, column=0, sticky="ew")
+        for col in range(3):
+            btn_row.columnconfigure(col, weight=1)
+
+        def pick(val: bool | None) -> None:
+            choice[0] = val
+            dlg.destroy()
+
+        ttk.Button(
+            btn_row, text="进行洞口扫描", style="Primary.TButton", command=lambda: pick(True), takefocus=False
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(
+            btn_row, text="跳过扫描（洞口为0）", style="Warn.TButton", command=lambda: pick(False), takefocus=False
+        ).grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Button(
+            btn_row, text="取消", style="Nav.TButton", command=lambda: pick(None), takefocus=False
+        ).grid(row=0, column=2, sticky="ew", padx=(6, 0))
+
+        dlg.protocol("WM_DELETE_WINDOW", lambda: pick(None))
+        dlg.grab_set()
+        self.root.wait_window(dlg)
+        if choice[0] is None:
+            self.report.action("空舱洞口扫描弹窗：取消返回")
+            return None
+        self.report.action(f"空舱洞口扫描选择：{'执行' if choice[0] else '跳过（0个洞口）'}")
+        return choice[0]
+
     def finish_capture_and_compute(self) -> None:
         if not self.cap_stations or self.cap_raw_dir is None or self.cap_task_dir is None:
             return
+        hole_scan_enabled = None
+        if self.cap_stage == "before":
+            hole_scan_enabled = self._ask_hole_scan()
+            if hole_scan_enabled is None:
+                return
+            self.cap_hole_scan_enabled = hole_scan_enabled
         self.report.action(
             f"全部采完，启动 v4.2 计算: ship={self.cap_ship_id}, stage={self.cap_stage}, count={len(self.cap_stations)}"
         )
@@ -1809,6 +1893,7 @@ class GeoScanAutoApp:
             stage=self.cap_stage,
             pcd_dir=str(self.cap_raw_dir),
             existing_task_dir=self.cap_task_dir,
+            hole_scan_enabled=hole_scan_enabled,
         )
 
     # ====================================================================
@@ -1898,7 +1983,13 @@ class GeoScanAutoApp:
         ship = record.get("ship_id", "未知")
         when = measurement_time(record)
         if record.get("status") == "success" and record.get("volume_m3") is not None:
-            vol_text = f"TIN {float(record['volume_m3']):.2f} m³"
+            vol_val = float(record["volume_m3"])
+            if "tin_volume_m3" in record:
+                tin_val = float(record.get("tin_volume_m3", vol_val))
+                hole_val = float(record.get("hole_volume_m3", 0.0))
+                vol_text = f"总体积 {vol_val:.2f} m³ (TIN {tin_val:.2f} + 洞口 {hole_val:.2f})"
+            else:
+                vol_text = f"TIN {vol_val:.2f} m³"
         else:
             vol_text = "计算失败"
         return f"船号 {ship}  |  {vol_text}  |  {when}"
@@ -2105,8 +2196,15 @@ class GeoScanAutoApp:
         if stage == "after" and self.store.latest_successful(ship, "before") is None:
             self.notify("缺少空舱基准", f"船号 {ship} 还没有空舱记录。")
             return
+        hole_scan_enabled: bool | None = None
+        if stage == "before":
+            hole_scan_enabled = self._ask_hole_scan()
+            if hole_scan_enabled is None:
+                return
         self.report.action(f"离线计算: ship={ship}, stage={stage}, dir={pcd_dir}")
-        self._run_compute_pipeline(ship, stage, pcd_dir, existing_task_dir=None)
+        self._run_compute_pipeline(
+            ship, stage, pcd_dir, existing_task_dir=None, hole_scan_enabled=hole_scan_enabled
+        )
 
     # ====================================================================
     # 统一后台计算流水线（调用 v4.2 算法）
@@ -2117,6 +2215,7 @@ class GeoScanAutoApp:
         stage: str,
         pcd_dir: str,
         existing_task_dir: Path | None,
+        hole_scan_enabled: bool | None = None,
     ) -> None:
         self.comp_title_var.set("正在配准空舱点云…" if stage == "before" else "正在计算 TIN 体积…")
         self.comp_step_var.set("第 1 步：多站点云配准中，请稍候…")
@@ -2139,6 +2238,7 @@ class GeoScanAutoApp:
                     "",
                     log=on_log,
                     existing_task_dir=existing_task_dir,
+                    hole_scan_enabled=hole_scan_enabled,
                 )
                 vol = None
                 if stage == "after":
@@ -2163,20 +2263,35 @@ class GeoScanAutoApp:
 
         if data["stage"] == "before":
             rec = data["record"]
+            hole = rec.get("hole_volume") or {}
+            if hole.get("enabled") is False:
+                hole_line = "\n隔板洞口：0 个（已跳过扫描，洞口体积 0.00 m³）"
+            elif hole:
+                hole_line = (
+                    f"\n隔板洞口：{int(hole.get('kept_hole_count', 0))} 个"
+                    f"（洞口体积 {float(hole.get('total_volume_m3', 0.0)):.2f} m³）"
+                )
+            else:
+                hole_line = ""
             self.res_big_var.set("空舱建档完成")
             self.res_big_label.configure(bg="#dff3e8", fg="#14532d")
             self.res_detail_var.set(
-                f"船号：{rec['ship_id']}\n采集时间：{rec['collection_time']}\n结果已存入本机 records/"
+                f"船号：{rec['ship_id']}\n采集时间：{rec['collection_time']}{hole_line}\n结果已存入本机 records/"
             )
             self.show_page("result", "空舱建档完成")
         else:
             vol = data["volume"]
             val = float(vol["volume_m3"])
-            self.report.log("RESULT", f"v4.2 TIN 体积完成: ship={vol['ship_id']} volume_m3={val:.4f}")
-            self.res_big_var.set(f"TIN 体积：{val:.2f} m³")
+            tin_val = float(vol.get("tin_volume_m3", val))
+            hole_val = float(vol.get("hole_volume_m3", 0.0))
+            self.report.log("RESULT", f"v4.2 体积计算完成: ship={vol['ship_id']} volume_m3={val:.4f}")
+            self.res_big_var.set(f"总体积：{val:.2f} m³")
             self.res_big_label.configure(bg="#dff3e8", fg="#14532d")
             self.res_detail_var.set(
-                f"船号：{vol['ship_id']}\n采集时间：{vol['collection_time']}\n记录已保存在本机 records/ 中"
+                f"船号：{vol['ship_id']}\n"
+                f"TIN：{tin_val:.2f} m³  +  洞口：{hole_val:.2f} m³\n"
+                f"采集时间：{vol['collection_time']}\n"
+                f"记录已保存在本机 records/ 中"
             )
             self.show_page("result", "装砂测方完成")
 

@@ -238,16 +238,37 @@ def load_history_details(store: Any, record: dict[str, Any]) -> str:
             merge_line,
             f"任务编号：{record.get('record_id') or '未记录'}",
         ]
+        hole = record.get("hole_volume")
+        if isinstance(hole, dict) and record.get("stage") == "before":
+            if hole.get("enabled") is False:
+                sections.append("隔板洞口扫描：已跳过（洞口 0 个，体积 0.000000 m³）")
+            else:
+                sections.append(
+                    f"隔板洞口扫描：保留 {int(hole.get('kept_hole_count', 0))} 个，"
+                    f"体积 {float(hole.get('total_volume_m3', 0.0)):.6f} m³"
+                )
     else:
         sections = [
             "历史结果详细信息",
             f"船号：{record.get('ship_id', '')}",
             f"测量时间：{measurement_time(record) or '未记录'}",
-            f"装砂体积：{volume_text}",
-            f"状态：{status}",
-            f"装砂数据采集时间：{record.get('collection_time') or '未记录'}",
-            f"任务编号：{record.get('run_id') or record.get('record_id') or '未记录'}",
+            f"装砂总体积：{volume_text}",
         ]
+        if record.get("tin_volume_m3") is not None:
+            try:
+                tin_v = float(record["tin_volume_m3"])
+                hole_v = float(record.get("hole_volume_m3", 0.0) or 0.0)
+                sections.append(f"TIN 泥砂体积：{tin_v:.6f} m³")
+                sections.append(f"隔板洞口体积：{hole_v:.6f} m³")
+            except (TypeError, ValueError):
+                pass
+        sections.extend(
+            [
+                f"状态：{status}",
+                f"装砂数据采集时间：{record.get('collection_time') or '未记录'}",
+                f"任务编号：{record.get('run_id') or record.get('record_id') or '未记录'}",
+            ]
+        )
         for ref_key, ref_label in (("before_record_id", "空舱基准合并站数"), ("after_record_id", "装砂点云合并站数")):
             ref_rec = records_by_id.get(str(record.get(ref_key) or ""))
             if ref_rec is not None:

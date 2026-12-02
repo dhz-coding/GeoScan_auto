@@ -1200,14 +1200,39 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_cap_state.setText(f"已删除第 {removed['index']} 站")
         self._refresh_capture_controls()
 
+    def _ask_hole_scan(self) -> bool | None:
+        dlg = TouchDialog(
+            self,
+            "是否进行洞口扫描",
+            "空舱配准完成后，是否识别隔板洞口并计算洞口体积？\n选择【跳过扫描】将按 0 个洞口（洞口体积 0 m³）继续。",
+            [
+                ("进行洞口扫描", "PrimaryBtn", 1),
+                ("跳过扫描（洞口为0）", "WarnBtn", 2),
+                ("取消", "NavBtn", 0),
+            ],
+        )
+        dlg.exec_()
+        if dlg.result_code not in (1, 2):
+            self.report.action("空舱洞口扫描弹窗：取消返回")
+            return None
+        enabled = dlg.result_code == 1
+        self.report.action(f"空舱洞口扫描选择：{'执行' if enabled else '跳过（0个洞口）'}")
+        return enabled
+
     def finish_capture_and_compute(self) -> None:
         if not self.cap_stations or self.cap_raw_dir is None or self.cap_task_dir is None:
             return
+        hole_scan_enabled: bool | None = None
+        if self.cap_stage == "before":
+            hole_scan_enabled = self._ask_hole_scan()
+            if hole_scan_enabled is None:
+                return
         self._start_compute_worker(
             ship_id=self.cap_ship_id,
             stage=self.cap_stage,
             pcd_dir=str(self.cap_raw_dir),
             task_dir=str(self.cap_task_dir),
+            hole_scan_enabled=hole_scan_enabled,
         )
 
     # ====================================================================
@@ -1280,7 +1305,13 @@ class MainWindow(QtWidgets.QMainWindow):
         ship = rec.get("ship_id", "未知")
         when = measurement_time(rec)
         if rec.get("status") == "success" and rec.get("volume_m3") is not None:
-            vol_str = f"TIN 体积：{float(rec['volume_m3']):.2f} m³"
+            vol_val = float(rec["volume_m3"])
+            if "tin_volume_m3" in rec:
+                tin_val = float(rec.get("tin_volume_m3", vol_val))
+                hole_val = float(rec.get("hole_volume_m3", 0.0))
+                vol_str = f"总体积：{vol_val:.2f} m³（TIN {tin_val:.2f} + 洞口 {hole_val:.2f}）"
+            else:
+                vol_str = f"TIN 体积：{vol_val:.2f} m³"
         else:
             vol_str = "计算失败"
         return f"船号 {ship}   |   {vol_str}   |   {when}"
@@ -1424,7 +1455,14 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.off_stage == "after" and self.store.latest_successful(self.off_ship, "before") is None:
             self.show_notice("缺少空舱基准", f"船号 {self.off_ship} 尚未建立空舱配准基准。")
             return
-        self._start_compute_worker(self.off_ship, self.off_stage, self.off_dir, "")
+        hole_scan_enabled: bool | None = None
+        if self.off_stage == "before":
+            hole_scan_enabled = self._ask_hole_scan()
+            if hole_scan_enabled is None:
+                return
+        self._start_compute_worker(
+            self.off_ship, self.off_stage, self.off_dir, "", hole_scan_enabled=hole_scan_enabled
+        )
 
     # ====================================================================
     # 独立纯净子进程调用 conda Lidar 执行 v4.2 算法
@@ -1437,7 +1475,14 @@ class MainWindow(QtWidgets.QMainWindow):
             return DEFAULT_CONDA_PYTHON
         return sys.executable
 
-    def _start_compute_worker(self, ship_id: str, stage: str, pcd_dir: str, task_dir: str) -> None:
+    def _start_compute_worker(
+        self,
+        ship_id: str,
+        stage: str,
+        pcd_dir: str,
+        task_dir: str,
+        hole_scan_enabled: bool | None = None,
+    ) -> None:
         if self._computing:
             self.show_notice("正在计算", "已有计算任务正在运行，请等待完成。")
             return
@@ -1464,6 +1509,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 "--task-dir", task_dir,
                 "--result-json", str(res_path),
             ]
+            if stage == "before" and hole_scan_enabled is not None:
+                cmd.extend(["--hole-scan-enabled", "yes" if hole_scan_enabled else "no"])
             # 剥离 ROS 的 PYTHONPATH / LD_LIBRARY_PATH / QT_API，并强制无头绘图后端，保证 conda Open3D 与 Matplotlib 纯净运行
             clean_env = dict(os.environ)
             clean_env.pop("PYTHONPATH", None)
@@ -1524,9 +1571,20 @@ class MainWindow(QtWidgets.QMainWindow):
         if data.get("stage") == "before":
             rec = data.get("record") or {}
             merged, total, failed_names, is_partial = summarize_merge_status(rec)
+            hole = rec.get("hole_volume") or {}
+            if hole.get("enabled") is False:
+                hole_line = "隔板洞口：0 个（已跳过扫描，洞口体积 0.00 m³）\n"
+            elif hole:
+                hole_line = (
+                    f"隔板洞口：{int(hole.get('kept_hole_count', 0))} 个"
+                    f"（洞口体积 {float(hole.get('total_volume_m3', 0.0)):.2f} m³）\n"
+                )
+            else:
+                hole_line = ""
             self.report.log(
                 "RESULT",
-                f"空舱配准结束: ship={rec.get('ship_id')} merged={merged}/{total} partial={is_partial} failed={failed_names}",
+                f"空舱配准结束: ship={rec.get('ship_id')} merged={merged}/{total} "
+                f"partial={is_partial} failed={failed_names} hole_status={hole.get('status')}",
             )
             if is_partial and total > 0:
                 failed_str = "、".join(failed_names) if failed_names else "部分站点"
@@ -1534,6 +1592,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.lbl_res_big.setText(f"部分配准：已合并 {merged} / {total} 站")
                 self.lbl_res_detail.setText(
                     f"船号：{rec.get('ship_id', '')}   |   采集时间：{rec.get('collection_time', '')}\n"
+                    f"{hole_line}"
                     f"未拼上站点：{failed_str}（未通过几何验证，当前基准仅含已合并站点）\n"
                     f"建议：若船舱存在缺角，请返回重采（单站原地缓转，保持各站重叠且避免扫入大量岸边远景）"
                 )
@@ -1546,6 +1605,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.lbl_res_detail.setText(
                     f"船号：{rec.get('ship_id', '')}\n"
                     f"{merge_line}"
+                    f"{hole_line}"
                     f"采集时间：{rec.get('collection_time', '')}\n"
                     f"结果已保存至本机 records/ 目录"
                 )
@@ -1555,6 +1615,8 @@ class MainWindow(QtWidgets.QMainWindow):
             vol = data.get("volume") or {}
             ship_id = str(vol.get("ship_id") or after_rec.get("ship_id") or "")
             val = float(vol.get("volume_m3", 0.0))
+            tin_val = float(vol.get("tin_volume_m3", val))
+            hole_val = float(vol.get("hole_volume_m3", 0.0))
             a_merged, a_total, a_failed, a_partial = summarize_merge_status(after_rec)
             before_rec = self.store.latest_successful(ship_id, "before") if ship_id else None
             b_merged, b_total, b_failed, b_partial = summarize_merge_status(before_rec)
@@ -1574,19 +1636,21 @@ class MainWindow(QtWidgets.QMainWindow):
                     bf = "、".join(b_failed) if b_failed else "部分站点"
                     warn_parts.append(f"空舱未拼上：{bf}")
                 self.lbl_res_big.setObjectName("BigResultWarn")
-                self.lbl_res_big.setText(f"TIN 体积：{val:.2f} m³")
+                self.lbl_res_big.setText(f"总体积：{val:.2f} m³")
                 self.lbl_res_detail.setText(
                     f"船号：{ship_id}   |   采集时间：{vol.get('collection_time', '')}\n"
                     f"站点合并：装砂 {a_desc}  |  空舱基准 {b_desc}\n"
+                    f"TIN：{tin_val:.2f} m³  +  洞口：{hole_val:.2f} m³\n"
                     f"注意：{'；'.join(warn_parts)}（请核查点云是否覆盖全舱）"
                 )
                 page_title = "测量完成（部分站合并）"
             else:
                 self.lbl_res_big.setObjectName("BigResultOk")
-                self.lbl_res_big.setText(f"TIN 体积：{val:.2f} m³")
+                self.lbl_res_big.setText(f"总体积：{val:.2f} m³")
                 self.lbl_res_detail.setText(
                     f"船号：{ship_id}\n"
                     f"站点合并：装砂 {a_desc}  |  空舱基准 {b_desc}\n"
+                    f"TIN：{tin_val:.2f} m³  +  洞口：{hole_val:.2f} m³\n"
                     f"采集时间：{vol.get('collection_time', '')}\n"
                     f"记录已保存至本机 records/ 目录"
                 )

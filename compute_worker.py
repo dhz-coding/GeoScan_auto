@@ -26,11 +26,20 @@ def main() -> int:
     parser.add_argument("--pcd-dir", required=True)
     parser.add_argument("--task-dir", default="")
     parser.add_argument("--result-json", required=True)
+    parser.add_argument(
+        "--hole-scan-enabled",
+        choices=["auto", "yes", "no"],
+        default="auto",
+        help="空舱阶段是否执行洞口扫描（auto 跟随 config.yaml）；装砂后阶段忽略",
+    )
     args = parser.parse_args()
 
     result_path = Path(args.result_json)
     store = RecordStore()
     existing_dir = Path(args.task_dir) if args.task_dir else None
+    hole_scan_arg: bool | None = (
+        None if args.hole_scan_enabled == "auto" else (args.hole_scan_enabled == "yes")
+    )
 
     # 预先绑定重定向前的原始标准输出/错误句柄，避免与 backend_core 的 redirect_stdout(Tee) 产生递归死循环
     raw_stdout = sys.__stdout__ if sys.__stdout__ is not None else sys.stdout
@@ -49,6 +58,7 @@ def main() -> int:
             collection_time="",
             log=emit,
             existing_task_dir=existing_dir,
+            hole_scan_enabled=hole_scan_arg,
         )
         vol_record = None
         if args.stage == "after":

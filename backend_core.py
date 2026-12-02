@@ -371,6 +371,7 @@ def run_registration(
     collection_time: str,
     log: Callable[[str], None] | None = None,
     existing_task_dir: Path | None = None,
+    hole_scan_enabled: bool | None = None,
 ) -> dict[str, Any]:
     """执行 v4.2 多视点配准与空舱隔板洞口识别（需在装有 Open3D 的 Python 环境中调用）。"""
     from config_loader import load_measurement_config
@@ -394,6 +395,7 @@ def run_registration(
         record_id = make_record_id(ship_id, stage)
         task_dir = TASKS_ROOT / safe_name(ship_id) / "running" / record_id
     task_dir.mkdir(parents=True, exist_ok=True)
+    task_dir = task_dir.resolve()
     output_path = task_dir / f"{stage}_full.pcd"
     transform_dir = task_dir / "transforms"
     log_path = task_dir / "registration.log"
@@ -450,7 +452,8 @@ def run_registration(
                 write_json(task_dir / "registration_report.json", report)
                 if stage == "before":
                     hole_cfg = dict(config.get("before_hole_volume", {}))
-                    if hole_cfg.get("enabled", True):
+                    do_hole_scan = hole_cfg.get("enabled", True) if hole_scan_enabled is None else bool(hole_scan_enabled)
+                    if do_hole_scan:
                         src_cfg = Path(str(hole_cfg.get("config_path", PROJECT_ROOT / "hole_volume_config.yaml")))
                         if not src_cfg.is_absolute():
                             src_cfg = PROJECT_ROOT / src_cfg
@@ -458,6 +461,16 @@ def run_registration(
                         summary = run_hole_volume(output_path, task_dir / "partition_hole_volume", src_cfg)
                         print(f"隔板洞口识别完成：保留 {summary['kept_hole_count']} 个")
                         record["hole_volume"] = summary
+                    else:
+                        skip_status = "skipped_by_user" if hole_scan_enabled is False else "disabled"
+                        print("=== 装砂前跳过隔板洞口扫描（洞口数量与洞口体积记为 0）===")
+                        record["hole_volume"] = {
+                            "enabled": False,
+                            "status": skip_status,
+                            "hole_count": 0,
+                            "kept_hole_count": 0,
+                            "total_volume_m3": 0.0,
+                        }
         if not output_path.exists():
             raise RuntimeError("配准结束，但没有生成合并点云")
         record.update(
@@ -509,7 +522,10 @@ def run_volume_calculation(
     run_id = f"volume_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
     output_dir = TASKS_ROOT / safe_name(ship_id) / "running" / run_id
     output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = output_dir.resolve()
     log_path = output_dir / "volume.log"
+    before_hole = before_record.get("hole_volume") or {}
+    hole_volume_m3 = float(before_hole.get("total_volume_m3", 0.0) or 0.0)
     report: dict[str, Any] = {
         "run_id": run_id,
         "ship_id": ship_id,
@@ -591,11 +607,20 @@ def run_volume_calculation(
                 volume_report = sand_result["volume_report"]
                 if sand_result["fill_report"] is not None:
                     report["fill_holes"] = sand_result["fill_report"]
+                print(
+                    f"=== 体积汇总：TIN 体积 = {float(volume):.6f} m³，"
+                    f"洞口体积 = {hole_volume_m3:.6f} m³，"
+                    f"总体积 = {float(volume) + hole_volume_m3:.6f} m³ ==="
+                )
 
         report.update(
             status="success",
             completed_at=now_text(),
-            volume_m3=float(volume),
+            tin_volume_m3=float(volume),
+            hole_volume_m3=hole_volume_m3,
+            volume_m3=float(volume) + hole_volume_m3,
+            volume_total_m3=float(volume) + hole_volume_m3,
+            hole_volume=before_hole,
             bottom_plane=bottom_report,
             volume=volume_report,
             outputs={
