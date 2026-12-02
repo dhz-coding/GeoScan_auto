@@ -7,9 +7,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
+
+# 剥离 ROS python_qt_binding 注入的 QT_API='pyqt'，并强制 Matplotlib 使用无头 Agg 后端
+os.environ.pop("QT_API", None)
+os.environ["MPLBACKEND"] = "Agg"
 
 from backend_core import RecordStore, run_registration, run_volume_calculation
 

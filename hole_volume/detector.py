@@ -666,6 +666,12 @@ def analyse_candidate(
 
     if bool(config.get("debug", {}).get("write_grid_png", False)):
         try:
+            import os
+
+            os.environ.pop("QT_API", None)
+            import matplotlib
+
+            matplotlib.use("Agg")
             import matplotlib.pyplot as plt
 
             figure, axes = plt.subplots(1, 3, figsize=(15, 5), constrained_layout=True)
@@ -689,6 +695,8 @@ def analyse_candidate(
             plt.close(figure)
         except ImportError:
             print("  未安装 matplotlib，跳过 grid_diagnostic.png")
+        except Exception as exc:
+            print(f"  生成 grid_diagnostic.png 失败（已跳过）：{type(exc).__name__}: {exc}")
 
     grid_report = {
         "grid_size_m": grid_size,

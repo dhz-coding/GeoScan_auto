@@ -40,6 +40,7 @@ from backend_core import (
     make_record_id,
     read_geoscan_section,
     safe_name,
+    sync_stage_pcd_dir,
 )
 from geoscan_bridge import DeviceSnapshot, GeoScanBridge
 from gui_records import (
@@ -1039,6 +1040,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cap_scanning = False
         self.cap_busy = False
         self.cap_active_project = ""
+        self.cap_stage_synced = False
 
         stage_name = "空舱配准采集" if stage == "before" else "装砂后采集"
         self.lbl_cap_state.setText("第 1 站：请站稳后点击【开始第 1 站】")
@@ -1144,6 +1146,20 @@ class MainWindow(QtWidgets.QMainWindow):
                 "size_mb": size_mb,
             }
         )
+        try:
+            stage_dir = sync_stage_pcd_dir(
+                self.cap_ship_id,
+                self.cap_stage,
+                [Path(s["path"]) for s in self.cap_stations],
+            )
+            self.cap_stage_synced = True
+            if stage_dir is not None:
+                self.report.log(
+                    "STATION",
+                    f"已同步船号阶段点云目录: {stage_dir} (共 {len(self.cap_stations)} 站)",
+                )
+        except Exception as exc:
+            self.report.exception("同步阶段点云目录失败", exc)
         self.lbl_cap_state.setText(f"第 {self.cap_active_index} 站已保存 ({size_mb:.1f} MB)，可换下一站")
         self._refresh_capture_controls()
 
@@ -1155,6 +1171,16 @@ class MainWindow(QtWidgets.QMainWindow):
             Path(removed["path"]).unlink(missing_ok=True)
         except OSError:
             pass
+        if getattr(self, "cap_stage_synced", False):
+            try:
+                sync_stage_pcd_dir(
+                    self.cap_ship_id,
+                    self.cap_stage,
+                    [Path(s["path"]) for s in self.cap_stations],
+                    allow_empty=True,
+                )
+            except Exception as exc:
+                self.report.exception("删除站点后同步阶段点云目录失败", exc)
         self.report.action(f"删除第 {removed['index']} 站")
         self.lbl_cap_state.setText(f"已删除第 {removed['index']} 站")
         self._refresh_capture_controls()
@@ -1423,10 +1449,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 "--task-dir", task_dir,
                 "--result-json", str(res_path),
             ]
-            # 剥离 ROS 的 PYTHONPATH / LD_LIBRARY_PATH，保证 conda Open3D 纯净运行
+            # 剥离 ROS 的 PYTHONPATH / LD_LIBRARY_PATH / QT_API，并强制无头绘图后端，保证 conda Open3D 与 Matplotlib 纯净运行
             clean_env = dict(os.environ)
             clean_env.pop("PYTHONPATH", None)
             clean_env.pop("LD_LIBRARY_PATH", None)
+            clean_env.pop("QT_API", None)
+            clean_env["MPLBACKEND"] = "Agg"
             clean_env["PYTHONIOENCODING"] = "utf-8"
             clean_env["OMP_NUM_THREADS"] = clean_env.get("OMP_NUM_THREADS", "4")
 

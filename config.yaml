@@ -12,6 +12,7 @@ geoscan:
   open_rviz: false                 # PyQt5 前端已直接内嵌 3D RViz 画布，无需再弹外部 RViz 窗口
   open_video_stream_server: false
   min_scan_seconds: 8              # 对应 GeoScan live_save_min_runtime_sec=8
+  station_cooldown_sec: 3.0        # 上一站结束到下一站启动的最小硬件释放间隔（秒）
   heartbeat_timeout_sec: 3.0
   start_timeout_sec: 120.0
   end_timeout_sec: 150.0

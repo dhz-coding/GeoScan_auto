@@ -109,6 +109,7 @@ class GeoScanBridge:
         self.open_rviz = bool(cfg.get("open_rviz", True))
         self.open_video_stream_server = bool(cfg.get("open_video_stream_server", False))
         self.min_scan_seconds = max(1, int(cfg.get("min_scan_seconds", 8)))
+        self.station_cooldown_sec = max(0.0, float(cfg.get("station_cooldown_sec", 3.0)))
         self.heartbeat_timeout_sec = float(cfg.get("heartbeat_timeout_sec", 3.0))
         self.start_timeout_sec = float(cfg.get("start_timeout_sec", 120.0))
         self.end_timeout_sec = float(cfg.get("end_timeout_sec", 150.0))
@@ -118,6 +119,7 @@ class GeoScanBridge:
         )
         self._active_project_path: str = ""
         self._last_hb_signature: tuple[Any, ...] | None = None
+        self._last_task_end_mono: float = 0.0
 
     @property
     def base_url(self) -> str:
@@ -268,9 +270,8 @@ class GeoScanBridge:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         return f"vmeasure_{safe_ship}_{stage}_s{station_index:02d}_{stamp}"
 
-    def start_station(self, project_name: str) -> str:
-        """启动单站 Fast_LIO2 (quick) 扫描，返回 GeoScan 工程目录路径。"""
-        payload = {
+    def _build_start_payload(self, project_name: str) -> dict[str, str]:
+        return {
             "project_name": project_name,
             "project_description": "GeoScan_auto handheld station capture",
             "slam_scene": self.slam_scene,
@@ -280,15 +281,54 @@ class GeoScanBridge:
             "open_rviz": "true" if self.open_rviz else "false",
             "open_video_stream_server": "true" if self.open_video_stream_server else "false",
         }
+
+    def start_station(self, project_name: str) -> str:
+        """启动单站 Fast_LIO2 (quick) 扫描，返回 GeoScan 工程目录路径。"""
+        if self._last_task_end_mono > 0 and self.station_cooldown_sec > 0:
+            elapsed = time.monotonic() - self._last_task_end_mono
+            if elapsed < self.station_cooldown_sec:
+                wait_s = self.station_cooldown_sec - elapsed
+                if self.report is not None:
+                    self.report.log("STATION", f"等待上一站驱动释放冷却 {wait_s:.2f}s 后再启动新站点")
+                time.sleep(wait_s)
+
+        hb_pre = self.heartbeat()
+        if hb_pre.online and hb_pre.needs_recovery:
+            if self.report is not None:
+                self.report.log(
+                    "STATION",
+                    f"启动前检测到 GeoScan 处于异常状态 {hb_pre.statuses}，自动执行复位清理",
+                )
+            self.abort_and_clean()
+            time.sleep(max(2.0, self.station_cooldown_sec))
+
+        active_name = project_name
         response = self._request_json(
             "POST",
             "commands/Start_Task",
-            payload=payload,
+            payload=self._build_start_payload(active_name),
             timeout=self.start_timeout_sec,
         )
         ok, message = self._extract_feedback(response)
         if not ok:
-            raise GeoScanBridgeError(f"启动本站扫描失败：{message}")
+            if self.report is not None:
+                self.report.log(
+                    "STATION",
+                    f"首次 Start_Task 失败（{message}），自动复位清理后重试一次",
+                )
+            self.abort_and_clean()
+            time.sleep(max(2.5, self.station_cooldown_sec))
+            active_name = f"{project_name}_r1"
+            response = self._request_json(
+                "POST",
+                "commands/Start_Task",
+                payload=self._build_start_payload(active_name),
+                timeout=self.start_timeout_sec,
+            )
+            ok, message = self._extract_feedback(response)
+            if not ok:
+                raise GeoScanBridgeError(f"启动本站扫描失败：{message}")
+
         project_info = response.get("current_project_info") or {}
         if not project_info and isinstance(response.get("task_manager_status"), dict):
             project_info = response["task_manager_status"].get("current_project_info") or {}
@@ -297,7 +337,7 @@ class GeoScanBridge:
             hb = self.heartbeat()
             project_path = hb.current_project_path.strip()
         if not project_path:
-            project_path = os.path.join(self.user_data_root, project_name)
+            project_path = os.path.join(self.user_data_root, active_name)
         self._active_project_path = project_path
         if self.report is not None:
             self.report.log("STATION", f"Start_Task 成功，工程目录: {project_path}")
@@ -312,6 +352,7 @@ class GeoScanBridge:
             payload={},
             timeout=self.end_timeout_sec,
         )
+        self._last_task_end_mono = time.monotonic()
         ok, message = self._extract_feedback(response)
         if not ok:
             raise GeoScanBridgeError(f"结束本站保存失败：{message}")
@@ -383,4 +424,5 @@ class GeoScanBridge:
                 messages.append(msg)
         except GeoScanBridgeError as exc:
             messages.append(str(exc))
+        self._last_task_end_mono = time.monotonic()
         return "；".join(messages) or "已发送复位指令"

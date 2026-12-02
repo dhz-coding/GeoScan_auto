@@ -515,6 +515,9 @@ def run_registration(
     if not ship_id:
         raise ValueError("船号不能为空")
     input_path, scan_paths = validate_pcd_directory(input_directory)
+    from backend_core import sync_stage_pcd_dir
+
+    stage_pcd_dir = sync_stage_pcd_dir(ship_id, stage, scan_paths)
     config = load_yaml_config()
 
     if existing_task_dir is not None:
@@ -535,6 +538,7 @@ def run_registration(
         "input_directory": str(input_path),
         "input_directories": [str(input_path)],
         "input_files": [str(path) for path in scan_paths],
+        "stage_pcd_directory": str(stage_pcd_dir) if stage_pcd_dir is not None else "",
         "collection_time": collection_time.strip() or infer_collection_time(scan_paths),
         "started_at": now_text(),
         "task_directory": str(task_dir),
@@ -1475,6 +1479,7 @@ class GeoScanAutoApp:
         self.cap_scanning = False
         self.cap_busy = False
         self.cap_active_project = ""
+        self.cap_stage_synced = False
 
         label = "空舱采集" if target_stage == "before" else "装砂后采集"
         self.cap_state_var.set("第 1 站：站稳后点击【开始本站】（自动打开实时 3D 预览）")
@@ -1726,6 +1731,17 @@ class GeoScanAutoApp:
                 "size_mb": size_mb,
             }
         )
+        try:
+            from backend_core import sync_stage_pcd_dir
+
+            sync_stage_pcd_dir(
+                self.cap_ship_id,
+                self.cap_stage,
+                [Path(s["path"]) for s in self.cap_stations],
+            )
+            self.cap_stage_synced = True
+        except Exception as exc:
+            self.report.exception("同步阶段点云目录失败", exc)
         self.cap_state_var.set(f"第 {self.cap_active_index} 站已保存 ({size_mb:.1f} MB)，可前往下一站")
         self._refresh_capture_ui()
 
@@ -1751,6 +1767,18 @@ class GeoScanAutoApp:
             Path(removed["path"]).unlink(missing_ok=True)
         except OSError:
             pass
+        if getattr(self, "cap_stage_synced", False):
+            try:
+                from backend_core import sync_stage_pcd_dir
+
+                sync_stage_pcd_dir(
+                    self.cap_ship_id,
+                    self.cap_stage,
+                    [Path(s["path"]) for s in self.cap_stations],
+                    allow_empty=True,
+                )
+            except Exception as exc:
+                self.report.exception("删除站点后同步阶段点云目录失败", exc)
         self.report.action(f"删除第 {removed['index']} 站")
         self.cap_state_var.set(f"已删除第 {removed['index']} 站")
         self._refresh_capture_ui()

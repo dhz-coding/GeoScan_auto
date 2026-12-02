@@ -178,6 +178,62 @@ def infer_collection_time(files: list[Path]) -> str:
     return datetime.fromtimestamp(latest.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def sync_stage_pcd_dir(
+    ship_id: str,
+    stage: str,
+    pcd_files: list[Path],
+    allow_empty: bool = False,
+) -> Path | None:
+    """在船号目录 records/tasks/<ship_id>/<stage>/ 下仅保存当前阶段（before/after）所有原始 PCD。
+
+    无论后续配准或体积计算成功还是失败，该目录始终保留纯净的单站/输入点云，便于外部程序直接读取测试。
+    """
+    if stage not in {"before", "after"}:
+        raise ValueError(f"不支持的阶段目录：{stage}")
+    ship_clean = safe_name(str(ship_id))
+    stage_dir = (TASKS_ROOT / ship_clean / stage).resolve()
+    sources = [
+        Path(p).resolve()
+        for p in pcd_files
+        if Path(p).is_file() and Path(p).suffix.lower() == ".pcd"
+    ]
+    if not sources:
+        if allow_empty and stage_dir.is_dir():
+            for item in list(stage_dir.iterdir()):
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(str(item), ignore_errors=True)
+                else:
+                    item.unlink(missing_ok=True)
+        return stage_dir if stage_dir.is_dir() else None
+
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    desired = {src.name: src for src in sources}
+
+    for item in list(stage_dir.iterdir()):
+        if item.is_dir() and not item.is_symlink():
+            shutil.rmtree(str(item), ignore_errors=True)
+        elif item.name not in desired:
+            item.unlink(missing_ok=True)
+
+    for name, src in desired.items():
+        dst = stage_dir / name
+        if dst.is_file():
+            if dst.resolve() == src:
+                continue
+            try:
+                src_stat = src.stat()
+                dst_stat = dst.stat()
+                if dst_stat.st_size == src_stat.st_size and abs(dst_stat.st_mtime - src_stat.st_mtime) < 1e-3:
+                    continue
+            except OSError:
+                pass
+        tmp = stage_dir / f".{name}.sync_tmp"
+        shutil.copy2(str(src), str(tmp))
+        tmp.replace(dst)
+
+    return stage_dir
+
+
 def _write_json_file(path: Path, data: Any) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -261,6 +317,7 @@ def run_registration(
     if not ship_id:
         raise ValueError("船号不能为空")
     input_path, scan_paths = validate_pcd_directory(input_directory)
+    stage_pcd_dir = sync_stage_pcd_dir(ship_id, stage, scan_paths)
     config = load_measurement_config(PROJECT_ROOT / "config.yaml")
     config.setdefault("visualization", {})["enabled"] = False
 
@@ -282,6 +339,7 @@ def run_registration(
         "input_directory": str(input_path),
         "input_directories": [str(input_path)],
         "input_files": [str(path) for path in scan_paths],
+        "stage_pcd_directory": str(stage_pcd_dir) if stage_pcd_dir is not None else "",
         "collection_time": collection_time.strip() or infer_collection_time(scan_paths),
         "started_at": now_text(),
         "task_directory": str(task_dir),
@@ -312,6 +370,8 @@ def run_registration(
             stream = Tee()
             with redirect_stdout(stream), redirect_stderr(stream):
                 print(f"=== 开始{'空舱' if stage == 'before' else '装砂后'}多点位配准（船号 {ship_id}）===")
+                if stage_pcd_dir is not None:
+                    print(f"已归档原始点云目录: {stage_pcd_dir}（共 {len(scan_paths)} 个 PCD）")
                 merged, report = register_and_merge_scans(
                     scan_paths=scan_paths,
                     label=stage,
